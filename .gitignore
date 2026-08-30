@@ -1,0 +1,66 @@
+﻿# ══════════════════════════════════════════════
+# FRIDAY — Git Ignore Configuration
+# ══════════════════════════════════════════════
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+local.properties
+credentials.json
+google-services.json
+*.jks
+*.keystore
+*.pem
+*.p12
+*.key
+*.pkcs12
+
+# Android & Gradle Build Artifacts
+.gradle/
+build/
+**/build/
+.kotlin/
+*.apk
+*.aab
+*.ap_
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE & Editor Files
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.swp
+*~
+
+# Python & Backend
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+venv/
+**/venv/
+.venv/
+**/.venv/
+env/
+**/env/
+*.db
+*.sqlite
+*.sqlite3
+assistant.db
+.pytest_cache/
+**/.pytest_cache/
+.coverage
+htmlcov/
+
+# Operating System Files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+._*
