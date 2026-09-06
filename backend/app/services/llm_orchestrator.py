@@ -198,6 +198,7 @@ class LLMOrchestrator:
         are parsed accurately.
         """
         raw = message.strip()
+        raw = re.sub(r"^(?:friday|hey friday|ok friday|okay friday)[,\s]+", "", raw, flags=re.IGNORECASE).strip()
         msg_lower = raw.lower()
 
         # -------------------------------------------------------------
@@ -210,7 +211,7 @@ class LLMOrchestrator:
             else:
                 return None
 
-        if msg_lower.endswith("?") and not re.search(r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:set|call|open|launch|schedule|remind)", msg_lower):
+        if msg_lower.endswith("?") and not re.search(r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:set|call|open|launch|schedule|remind|send|text|whatsapp|message)", msg_lower):
             return None
 
         # -------------------------------------------------------------
@@ -322,80 +323,146 @@ class LLMOrchestrator:
         # -------------------------------------------------------------
         # 3.5 SEND WHATSAPP MESSAGE (send_whatsapp)
         # -------------------------------------------------------------
-        wa_match = re.search(
-            r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:send\s+(?:a\s+)?whatsapp(?:\s+message)?\s+(?:to\s+)?|whatsapp\s+)(.+?)(?:\s+(?:saying|that|with\s+message|message|to)\s+(.+))?$",
-            msg_lower
-        )
-        if wa_match and not msg_lower.startswith(("open ", "launch ", "start ")) and msg_lower != "whatsapp":
-            contact = wa_match.group(1).strip()
-            msg_body = wa_match.group(2).strip() if wa_match.group(2) else ""
-            if contact and not contact.startswith(("a ", "an ", "the ")):
-                orig_contact = raw[raw.lower().find(contact):raw.lower().find(contact) + len(contact)].strip().rstrip(".?!")
-                if not orig_contact:
-                    orig_contact = contact.capitalize()
-                
-                orig_body = ""
-                if msg_body:
-                    body_idx = raw.lower().find(msg_body)
-                    if body_idx != -1:
-                        orig_body = raw[body_idx:body_idx + len(msg_body)].strip().rstrip(".?!")
+        if not msg_lower.startswith(("open ", "launch ", "start ")) and msg_lower != "whatsapp":
+            normalized_wa = re.sub(r"\?\s*", " ", msg_lower).strip()
+            wa_patterns = [
+                # 1. Send [contact] a whatsapp saying/that/message/: [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(.+?)\s+a\s+whatsapp(?:\s+message)?(?:\s+(?:saying|that|with\s+message|message|to)\s+|\s*[:,-]\s*)(.+)$",
+                # 2. Send (a )?whatsapp (message )?(to )?[contact] saying/that/message/: [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(?:a\s+)?whatsapp(?:\s+message)?\s+(?:to\s+)?(.+?)(?:\s+(?:saying|that|with\s+message|message|to)\s+|\s*[:,-]\s*)(.+)$",
+                # 3. Tell/Message [contact] on whatsapp that/saying/tell him/: [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:tell|message)\s+(.+?)\s+on\s+whatsapp(?:\s+(?:that|saying|to|tell\s+him|tell\s+her)\s+|\s*[:,-]\s*|\s+)(.+)$",
+                # 4. WhatsApp [contact], tell him/saying [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?whatsapp\s+(.+?)(?:,\s*(?:tell\s+him|tell\s+her|saying|that)\s+|\s+(?:saying|that|with\s+message|to)\s+|\s*[:,-]\s*)(.+)$",
+                # 5. Send a whatsapp saying [body] (missing recipient)
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(?:a\s+)?whatsapp(?:\s+message)?\s+(?:saying|that|with\s+message)\s+(.+)$",
+                # 6. Short: whatsapp [contact]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?whatsapp\s+([a-zA-Z0-9+\s]+)$",
+                # 7. Short: send a whatsapp to [contact]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(?:a\s+)?whatsapp(?:\s+message)?\s+(?:to\s+)?([a-zA-Z0-9+\s]+)$"
+            ]
+            for pat in wa_patterns:
+                wa_match = re.search(pat, normalized_wa)
+                if wa_match:
+                    groups = wa_match.groups()
+                    if len(groups) == 1:
+                        if "saying" in pat or "that" in pat:
+                            contact = ""
+                            msg_body = groups[0].strip()
+                        else:
+                            contact = groups[0].strip()
+                            msg_body = ""
                     else:
-                        orig_body = msg_body
+                        contact = groups[0].strip()
+                        msg_body = groups[1].strip() if groups[1] else ""
 
-                action_id = str(uuid.uuid4())
-                return ActionProposalPayload(
-                    action_id=action_id,
-                    action_type="send_whatsapp",
-                    title=f"WhatsApp {orig_contact}",
-                    summary=f"Send WhatsApp message to '{orig_contact}': \"{orig_body or 'Draft message'}\"",
-                    requires_confirmation=True,
-                    payload={
-                        "contact": orig_contact,
-                        "phone_number": orig_contact if re.match(r"^\+?[\d\s\-()]+$", orig_contact) else "",
-                        "message": orig_body
-                    },
-                    account_or_target="WhatsApp Messenger (api.whatsapp.com)",
-                    side_effects=["Resolves contact phone number and launches WhatsApp with pre-filled message"]
-                )
+                    if contact in ("saying", "that", "message", "a message", "the message"):
+                        msg_body = f"{contact} {msg_body}".strip()
+                        contact = ""
+
+                    orig_contact = ""
+                    if contact and not contact.startswith(("a ", "an ", "the ")):
+                        c_idx = raw.lower().find(contact)
+                        orig_contact = raw[c_idx:c_idx + len(contact)].strip().rstrip(".?!") if c_idx != -1 else contact.capitalize()
+                        if not orig_contact:
+                            orig_contact = contact.capitalize()
+
+                    orig_body = ""
+                    if msg_body:
+                        body_idx = raw.lower().find(msg_body)
+                        if body_idx != -1:
+                            orig_body = raw[body_idx:body_idx + len(msg_body)].strip().rstrip(".?!")
+                        else:
+                            orig_body = msg_body
+
+                    action_id = str(uuid.uuid4())
+                    title = f"WhatsApp {orig_contact}" if orig_contact else "WhatsApp (Specify Recipient)"
+                    summary = f"Send WhatsApp to '{orig_contact}': \"{orig_body or 'Open chat'}\"" if orig_contact else f"Send WhatsApp: \"{orig_body}\" (Recipient needed)"
+                    return ActionProposalPayload(
+                        action_id=action_id,
+                        action_type="send_whatsapp",
+                        title=title,
+                        summary=summary,
+                        requires_confirmation=True,
+                        payload={
+                            "contact": orig_contact,
+                            "phone_number": orig_contact if re.match(r"^\+?[\d\s\-()]+$", orig_contact) else "",
+                            "message": orig_body
+                        },
+                        account_or_target="WhatsApp Messenger (api.whatsapp.com)",
+                        side_effects=["Resolves contact phone number and launches WhatsApp with pre-filled message (Tap Send to deliver)"]
+                    )
 
         # -------------------------------------------------------------
         # 3.6 SEND SMS / TEXT MESSAGE (send_sms)
         # -------------------------------------------------------------
-        sms_match = re.search(
-            r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:send\s+(?:an?\s+)?(?:sms|text)(?:\s+message)?\s+(?:to\s+)?|text\s+)(.+?)(?:\s+(?:saying|that|with\s+message|message|to)\s+(.+))?$",
-            msg_lower
-        )
-        if sms_match and not msg_lower.startswith(("open ", "launch ", "start ")) and msg_lower != "text":
-            contact = sms_match.group(1).strip()
-            msg_body = sms_match.group(2).strip() if sms_match.group(2) else ""
-            if contact and not contact.startswith(("a ", "an ", "the ", "book", "me")):
-                orig_contact = raw[raw.lower().find(contact):raw.lower().find(contact) + len(contact)].strip().rstrip(".?!")
-                if not orig_contact:
-                    orig_contact = contact.capitalize()
-                
-                orig_body = ""
-                if msg_body:
-                    body_idx = raw.lower().find(msg_body)
-                    if body_idx != -1:
-                        orig_body = raw[body_idx:body_idx + len(msg_body)].strip().rstrip(".?!")
+        if not msg_lower.startswith(("open ", "launch ", "start ")) and msg_lower not in ("text", "sms"):
+            normalized_sms = re.sub(r"\?\s*", " ", msg_lower).strip()
+            sms_patterns = [
+                # 1. Send (an )?sms/text (message )?(to )?[contact] saying/that/message/: [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(?:an?\s+)?(?:sms|text)(?:\s+message)?\s+(?:to\s+)?(.+?)(?:\s+(?:saying|that|with\s+message|message|to)\s+|\s*[:,-]\s*)(.+)$",
+                # 2. Send [contact] an sms/text saying/that/message/: [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(.+?)\s+(?:an?\s+)?(?:sms|text)(?:\s+message)?(?:\s+(?:saying|that|with\s+message|message|to)\s+|\s*[:,-]\s*)(.+)$",
+                # 3. Text [contact] saying/that/to/: [body]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?text\s+(.+?)(?:\s+(?:saying|that|with\s+message|to)\s+|\s*[:,-]\s*)(.+)$",
+                # 4. Send an sms/text saying [body] (missing recipient)
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(?:an?\s+)?(?:sms|text)(?:\s+message)?\s+(?:saying|that|with\s+message)\s+(.+)$",
+                # 5. Short: text [contact]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?text\s+([a-zA-Z0-9+\s]+)$",
+                # 6. Short: send an sms to [contact]
+                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?send\s+(?:an?\s+)?(?:sms|text)(?:\s+message)?\s+(?:to\s+)?([a-zA-Z0-9+\s]+)$"
+            ]
+            for pat in sms_patterns:
+                sms_match = re.search(pat, normalized_sms)
+                if sms_match:
+                    groups = sms_match.groups()
+                    if len(groups) == 1:
+                        if "saying" in pat or "that" in pat:
+                            contact = ""
+                            msg_body = groups[0].strip()
+                        else:
+                            contact = groups[0].strip()
+                            msg_body = ""
                     else:
-                        orig_body = msg_body
+                        contact = groups[0].strip()
+                        msg_body = groups[1].strip() if groups[1] else ""
 
-                action_id = str(uuid.uuid4())
-                return ActionProposalPayload(
-                    action_id=action_id,
-                    action_type="send_sms",
-                    title=f"Text {orig_contact}",
-                    summary=f"Send SMS to '{orig_contact}': \"{orig_body or 'Draft message'}\"",
-                    requires_confirmation=True,
-                    payload={
-                        "contact": orig_contact,
-                        "phone_number": orig_contact if re.match(r"^\+?[\d\s\-()]+$", orig_contact) else "",
-                        "message": orig_body
-                    },
-                    account_or_target="Android SMS Telephony (SENDTO)",
-                    side_effects=["Resolves contact phone number and launches SMS messenger with pre-filled text"]
-                )
+                    if contact in ("saying", "that", "message", "a message", "the message", "an sms", "a text"):
+                        msg_body = f"{contact} {msg_body}".strip()
+                        contact = ""
+
+                    orig_contact = ""
+                    if contact and not contact.startswith(("a ", "an ", "the ", "book ", "me ")):
+                        c_idx = raw.lower().find(contact)
+                        orig_contact = raw[c_idx:c_idx + len(contact)].strip().rstrip(".?!") if c_idx != -1 else contact.capitalize()
+                        if not orig_contact:
+                            orig_contact = contact.capitalize()
+
+                    orig_body = ""
+                    if msg_body:
+                        body_idx = raw.lower().find(msg_body)
+                        if body_idx != -1:
+                            orig_body = raw[body_idx:body_idx + len(msg_body)].strip().rstrip(".?!")
+                        else:
+                            orig_body = msg_body
+
+                    action_id = str(uuid.uuid4())
+                    title = f"Text {orig_contact}" if orig_contact else "SMS (Specify Recipient)"
+                    summary = f"Send SMS to '{orig_contact}': \"{orig_body or 'Open composer'}\"" if orig_contact else f"Send SMS: \"{orig_body}\" (Recipient needed)"
+                    return ActionProposalPayload(
+                        action_id=action_id,
+                        action_type="send_sms",
+                        title=title,
+                        summary=summary,
+                        requires_confirmation=True,
+                        payload={
+                            "contact": orig_contact,
+                            "phone_number": orig_contact if re.match(r"^\+?[\d\s\-()]+$", orig_contact) else "",
+                            "message": orig_body
+                        },
+                        account_or_target="Android SMS Telephony (SENDTO)",
+                        side_effects=["Resolves contact phone number and launches SMS messenger with pre-filled text (Tap Send to deliver)"]
+                    )
 
         # -------------------------------------------------------------
         # 4. LOOKUP CONTACT (lookup_contact)
@@ -664,8 +731,16 @@ class LLMOrchestrator:
                 "create_event": "I've prepared a **calendar event** for you:",
                 "save_memory": "I've prepared to **save this memory**:",
                 "delete_memory": "I've prepared to **forget this memory**:",
-                "send_whatsapp": f"I've prepared a **WhatsApp message** for **{proposal.payload.get('contact', 'contact')}**:",
-                "send_sms": f"I've prepared an **SMS** for **{proposal.payload.get('contact', 'contact')}**:"
+                "send_whatsapp": (
+                    f"I've prepared a **WhatsApp message** for **{proposal.payload.get('contact')}**:"
+                    if proposal.payload.get("contact")
+                    else "I've prepared a **WhatsApp message** (please specify the recipient):"
+                ),
+                "send_sms": (
+                    f"I've prepared an **SMS** for **{proposal.payload.get('contact')}**:"
+                    if proposal.payload.get("contact")
+                    else "I've prepared an **SMS** (please specify the recipient):"
+                )
             }
             text_prefix = prefix_map.get(proposal.action_type, "Action prepared:")
             for token in text_prefix.split(" "):

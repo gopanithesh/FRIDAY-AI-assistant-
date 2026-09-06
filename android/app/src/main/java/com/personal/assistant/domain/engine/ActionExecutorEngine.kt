@@ -471,24 +471,39 @@ class ActionExecutorEngine @Inject constructor(
         val rawContact = (payload["contact"] as? String ?: payload["query"] as? String ?: "").trim()
         var phoneNumber = (payload["phone_number"] as? String ?: payload["phoneNumber"] as? String ?: "").trim()
         val messageText = (payload["message"] as? String ?: payload["text"] as? String ?: "").trim()
+        var resolvedName: String? = null
+
+        if (phoneNumber.isBlank() && rawContact.isBlank()) {
+            throw IllegalArgumentException("Recipient contact name or phone number is required to send a WhatsApp message.")
+        }
 
         if (phoneNumber.isBlank() && rawContact.isNotBlank()) {
             if (rawContact.matches(Regex("^\\+?[\\d\\s\\-()]+$"))) {
                 phoneNumber = rawContact
             } else {
-                val resolution = contactsResolver.resolveContact(rawContact)
-                if (resolution is ContactResolutionResult.SingleMatch) {
-                    phoneNumber = resolution.contact.phone ?: ""
-                } else if (resolution is ContactResolutionResult.MultipleMatches) {
-                    val candidates = resolution.candidates.joinToString(", ") { "${it.name} (${it.phone ?: "no phone"})" }
-                    throw IllegalArgumentException("Multiple contacts found for '$rawContact': $candidates. Please specify.")
-                } else {
-                    Log.w(TAG, "[WHATSAPP_DEBUG] Contact '$rawContact' not found in address book, launching WhatsApp.")
+                when (val resolution = contactsResolver.resolveContact(rawContact)) {
+                    is ContactResolutionResult.SingleMatch -> {
+                        resolvedName = resolution.contact.name
+                        phoneNumber = resolution.contact.phone ?: ""
+                        if (phoneNumber.isBlank()) {
+                            throw IllegalArgumentException("Contact '${resolution.contact.name}' was found, but has no phone number saved in your address book.")
+                        }
+                    }
+                    is ContactResolutionResult.MultipleMatches -> {
+                        val candidates = resolution.candidates.joinToString(", ") { "${it.name} (${it.phone ?: "no number"})" }
+                        throw IllegalArgumentException("Found multiple contacts matching '$rawContact': $candidates. Please specify which one.")
+                    }
+                    is ContactResolutionResult.PermissionRequired -> {
+                        throw SecurityException(resolution.message)
+                    }
+                    is ContactResolutionResult.NoMatch -> {
+                        throw IllegalArgumentException("Contact '$rawContact' was not found in your address book. Please specify a phone number or add them to your contacts.")
+                    }
                 }
             }
         }
 
-        val result = messageManager.sendWhatsAppMessage(phoneNumber, messageText)
+        val result = messageManager.sendWhatsAppMessage(phoneNumber, messageText, resolvedName ?: rawContact)
         return result.getOrThrow()
     }
 
@@ -501,24 +516,39 @@ class ActionExecutorEngine @Inject constructor(
         val rawContact = (payload["contact"] as? String ?: payload["query"] as? String ?: "").trim()
         var phoneNumber = (payload["phone_number"] as? String ?: payload["phoneNumber"] as? String ?: "").trim()
         val messageText = (payload["message"] as? String ?: payload["text"] as? String ?: "").trim()
+        var resolvedName: String? = null
+
+        if (phoneNumber.isBlank() && rawContact.isBlank()) {
+            throw IllegalArgumentException("Recipient contact name or phone number is required to send an SMS.")
+        }
 
         if (phoneNumber.isBlank() && rawContact.isNotBlank()) {
             if (rawContact.matches(Regex("^\\+?[\\d\\s\\-()]+$"))) {
                 phoneNumber = rawContact
             } else {
-                val resolution = contactsResolver.resolveContact(rawContact)
-                if (resolution is ContactResolutionResult.SingleMatch) {
-                    phoneNumber = resolution.contact.phone ?: ""
-                } else if (resolution is ContactResolutionResult.MultipleMatches) {
-                    val candidates = resolution.candidates.joinToString(", ") { "${it.name} (${it.phone ?: "no phone"})" }
-                    throw IllegalArgumentException("Multiple contacts found for '$rawContact': $candidates. Please specify.")
-                } else {
-                    Log.w(TAG, "[SMS_DEBUG] Contact '$rawContact' not found in address book.")
+                when (val resolution = contactsResolver.resolveContact(rawContact)) {
+                    is ContactResolutionResult.SingleMatch -> {
+                        resolvedName = resolution.contact.name
+                        phoneNumber = resolution.contact.phone ?: ""
+                        if (phoneNumber.isBlank()) {
+                            throw IllegalArgumentException("Contact '${resolution.contact.name}' was found, but has no phone number saved in your address book.")
+                        }
+                    }
+                    is ContactResolutionResult.MultipleMatches -> {
+                        val candidates = resolution.candidates.joinToString(", ") { "${it.name} (${it.phone ?: "no number"})" }
+                        throw IllegalArgumentException("Found multiple contacts matching '$rawContact': $candidates. Please specify which one.")
+                    }
+                    is ContactResolutionResult.PermissionRequired -> {
+                        throw SecurityException(resolution.message)
+                    }
+                    is ContactResolutionResult.NoMatch -> {
+                        throw IllegalArgumentException("Contact '$rawContact' was not found in your address book. Please specify a phone number or add them to your contacts.")
+                    }
                 }
             }
         }
 
-        val result = messageManager.sendSmsMessage(phoneNumber, messageText)
+        val result = messageManager.sendSmsMessage(phoneNumber, messageText, resolvedName ?: rawContact)
         return result.getOrThrow()
     }
 }

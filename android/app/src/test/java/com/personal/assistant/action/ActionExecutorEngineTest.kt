@@ -168,16 +168,29 @@ class ActionExecutorEngineTest {
         }
     }
 
-    private val sentWhatsApp = mutableListOf<Pair<String, String>>()
-    private val sentSms = mutableListOf<Pair<String, String>>()
+    private val sentWhatsApp = mutableListOf<Triple<String, String, String?>>()
+    private val sentSms = mutableListOf<Triple<String, String, String?>>()
+    private var isWhatsAppInstalledMock = true
+    private var isSmsAvailableMock = true
+
     private val fakeMessageManager = object : com.personal.assistant.action.message.MessageManager {
-        override fun sendWhatsAppMessage(phoneNumber: String, messageText: String): Result<String> {
-            sentWhatsApp.add(Pair(phoneNumber, messageText))
-            return Result.success("Opened WhatsApp to send message to $phoneNumber: \"$messageText\"")
+        override fun isWhatsAppInstalled() = isWhatsAppInstalledMock
+        override fun isSmsAvailable() = isSmsAvailableMock
+
+        override fun sendWhatsAppMessage(phoneNumber: String, messageText: String, recipientName: String?): Result<String> {
+            if (!isWhatsAppInstalledMock) {
+                return Result.failure(IllegalStateException("WhatsApp is not installed on this device."))
+            }
+            sentWhatsApp.add(Triple(phoneNumber, messageText, recipientName))
+            return Result.success("Opened WhatsApp chat for '${recipientName ?: phoneNumber}' with your pre-filled message. (Tap Send in WhatsApp to deliver)")
         }
-        override fun sendSmsMessage(phoneNumber: String, messageText: String): Result<String> {
-            sentSms.add(Pair(phoneNumber, messageText))
-            return Result.success("Opened SMS composer for $phoneNumber: \"$messageText\"")
+
+        override fun sendSmsMessage(phoneNumber: String, messageText: String, recipientName: String?): Result<String> {
+            if (!isSmsAvailableMock) {
+                return Result.failure(IllegalStateException("No SMS messaging application is available on this device."))
+            }
+            sentSms.add(Triple(phoneNumber, messageText, recipientName))
+            return Result.success("Opened SMS composer for '${recipientName ?: phoneNumber}' with your pre-filled text. (Tap Send in SMS app to deliver)")
         }
     }
 
@@ -194,6 +207,9 @@ class ActionExecutorEngineTest {
         savedMemories.clear()
         sentWhatsApp.clear()
         sentSms.clear()
+        isWhatsAppInstalledMock = true
+        isSmsAvailableMock = true
+        contactsQueryResult = ContactResolutionResult.NoMatch("")
 
         executorEngine = ActionExecutorEngine(
             taskRepository = fakeTaskRepository,
@@ -224,9 +240,127 @@ class ActionExecutorEngineTest {
 
         val result = executorEngine.executeAction(proposal, "idemp_wa_001")
         assertTrue(result.isSuccess)
+        val summary = result.getOrNull() ?: ""
+        assertTrue("Must say Opened, never 'Message sent'", summary.contains("Opened WhatsApp chat"))
+        assertFalse("Must never claim message sent", summary.contains("Message sent"))
         assertEquals(1, sentWhatsApp.size)
         assertEquals("+1234567890", sentWhatsApp[0].first)
         assertEquals("See you at 5", sentWhatsApp[0].second)
+    }
+
+    @Test
+    fun testSendWhatsAppWithContactLookup() = runBlocking {
+        contactsQueryResult = ContactResolutionResult.SingleMatch(
+            ContactCandidate("c1", "Rahul Sharma", "+919876543210", null)
+        )
+
+        val proposal = ActionProposal(
+            actionId = "act_wa_002",
+            actionType = "send_whatsapp",
+            title = "WhatsApp Rahul",
+            summary = "Send WhatsApp message to Rahul",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Rahul", "phone_number" to "", "message" to "I'll be 10 minutes late"),
+            accountOrTarget = "WhatsApp Messenger",
+            sideEffects = listOf("Launch WhatsApp")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_wa_002")
+        assertTrue(result.isSuccess)
+        assertEquals(1, sentWhatsApp.size)
+        assertEquals("+919876543210", sentWhatsApp[0].first)
+        assertEquals("I'll be 10 minutes late", sentWhatsApp[0].second)
+        assertEquals("Rahul Sharma", sentWhatsApp[0].third)
+    }
+
+    @Test
+    fun testSendWhatsAppAmbiguousContactFails() = runBlocking {
+        contactsQueryResult = ContactResolutionResult.MultipleMatches(
+            query = "Rahul",
+            candidates = listOf(
+                ContactCandidate("c1", "Rahul Sharma", "+919876543210", null),
+                ContactCandidate("c2", "Rahul Verma", "+919876543211", null)
+            )
+        )
+
+        val proposal = ActionProposal(
+            actionId = "act_wa_ambig",
+            actionType = "send_whatsapp",
+            title = "WhatsApp Rahul",
+            summary = "Send WhatsApp message to Rahul",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Rahul", "phone_number" to "", "message" to "Hey"),
+            accountOrTarget = "WhatsApp Messenger",
+            sideEffects = listOf("Launch WhatsApp")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_wa_ambig")
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()?.message ?: ""
+        assertTrue(error.contains("multiple contacts matching 'Rahul'"))
+        assertEquals(0, sentWhatsApp.size)
+    }
+
+    @Test
+    fun testSendWhatsAppUnknownContactFails() = runBlocking {
+        contactsQueryResult = ContactResolutionResult.NoMatch("Batman")
+
+        val proposal = ActionProposal(
+            actionId = "act_wa_unknown",
+            actionType = "send_whatsapp",
+            title = "WhatsApp Batman",
+            summary = "Send WhatsApp message to Batman",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Batman", "phone_number" to "", "message" to "Hello"),
+            accountOrTarget = "WhatsApp Messenger",
+            sideEffects = listOf("Launch WhatsApp")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_wa_unknown")
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()?.message ?: ""
+        assertTrue(error.contains("Contact 'Batman' was not found"))
+        assertEquals(0, sentWhatsApp.size)
+    }
+
+    @Test
+    fun testSendWhatsAppMissingRecipientFails() = runBlocking {
+        val proposal = ActionProposal(
+            actionId = "act_wa_missing_rec",
+            actionType = "send_whatsapp",
+            title = "WhatsApp",
+            summary = "Send WhatsApp message",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "", "phone_number" to "", "message" to "Hello"),
+            accountOrTarget = "WhatsApp Messenger",
+            sideEffects = listOf("Launch WhatsApp")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_wa_missing_rec")
+        assertTrue(result.isFailure)
+        assertEquals(0, sentWhatsApp.size)
+    }
+
+    @Test
+    fun testSendWhatsAppNotInstalledFails() = runBlocking {
+        isWhatsAppInstalledMock = false
+
+        val proposal = ActionProposal(
+            actionId = "act_wa_not_inst",
+            actionType = "send_whatsapp",
+            title = "WhatsApp Alex",
+            summary = "Send WhatsApp message to Alex",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Alex", "phone_number" to "+1234567890", "message" to "Hi"),
+            accountOrTarget = "WhatsApp Messenger",
+            sideEffects = listOf("Launch WhatsApp")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_wa_not_inst")
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()?.message ?: ""
+        assertTrue(error.contains("WhatsApp is not installed"))
+        assertEquals(0, sentWhatsApp.size)
     }
 
     @Test
@@ -244,9 +378,34 @@ class ActionExecutorEngineTest {
 
         val result = executorEngine.executeAction(proposal, "idemp_sms_001")
         assertTrue(result.isSuccess)
+        val summary = result.getOrNull() ?: ""
+        assertTrue(summary.contains("Opened SMS composer"))
+        assertFalse(summary.contains("Message sent"))
         assertEquals(1, sentSms.size)
         assertEquals("+9876543210", sentSms[0].first)
         assertEquals("Arrived safely", sentSms[0].second)
+    }
+
+    @Test
+    fun testSendSmsAppUnavailableFails() = runBlocking {
+        isSmsAvailableMock = false
+
+        val proposal = ActionProposal(
+            actionId = "act_sms_unavail",
+            actionType = "send_sms",
+            title = "Text Mom",
+            summary = "Send SMS to Mom",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Mom", "phone_number" to "+9876543210", "message" to "Hi"),
+            accountOrTarget = "SMS Telephony",
+            sideEffects = listOf("Launch SMS")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_sms_unavail")
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull()?.message ?: ""
+        assertTrue(error.contains("No SMS messaging application is available"))
+        assertEquals(0, sentSms.size)
     }
 
     // 0. MEMORY TESTS
