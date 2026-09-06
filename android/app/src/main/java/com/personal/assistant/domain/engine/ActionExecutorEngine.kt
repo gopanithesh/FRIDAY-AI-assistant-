@@ -7,6 +7,7 @@ import com.personal.assistant.action.calendar.CalendarManager
 import com.personal.assistant.action.call.PhoneCallManager
 import com.personal.assistant.action.contacts.ContactResolutionResult
 import com.personal.assistant.action.contacts.ContactsResolver
+import com.personal.assistant.action.message.MessageManager
 import com.personal.assistant.data.repository.ActionRepository
 import com.personal.assistant.data.repository.TaskRepository
 import com.personal.assistant.domain.model.ActionProposal
@@ -33,7 +34,8 @@ class ActionExecutorEngine @Inject constructor(
     private val contactsResolver: ContactsResolver,
     private val appLauncherManager: AppLauncherManager,
     private val phoneCallManager: PhoneCallManager,
-    private val memoryRepository: MemoryRepository
+    private val memoryRepository: MemoryRepository,
+    private val messageManager: MessageManager
 ) {
     private val inMemoryExecutedKeys = Collections.synchronizedSet(mutableSetOf<String>())
 
@@ -67,6 +69,8 @@ class ActionExecutorEngine @Inject constructor(
                 "lookup_contact", "find_contact" -> executeLookupContact(proposal)
                 "make_call", "call" -> executeMakeCall(proposal)
                 "open_app", "launch_app" -> executeOpenApp(proposal)
+                "send_whatsapp", "whatsapp" -> executeSendWhatsApp(proposal)
+                "send_sms", "sms", "send_message", "text" -> executeSendSms(proposal)
                 "save_memory", "create_memory" -> executeSaveMemory(proposal)
                 "delete_memory", "forget_memory", "forget" -> executeDeleteMemory(proposal)
                 "send_email" -> {
@@ -456,5 +460,65 @@ class ActionExecutorEngine @Inject constructor(
         } else {
             "I've updated my memory bank."
         }
+    }
+
+    // ==========================================
+    // 9. SEND WHATSAPP MESSAGE
+    // ==========================================
+
+    private suspend fun executeSendWhatsApp(proposal: ActionProposal): String {
+        val payload = proposal.payload
+        val rawContact = (payload["contact"] as? String ?: payload["query"] as? String ?: "").trim()
+        var phoneNumber = (payload["phone_number"] as? String ?: payload["phoneNumber"] as? String ?: "").trim()
+        val messageText = (payload["message"] as? String ?: payload["text"] as? String ?: "").trim()
+
+        if (phoneNumber.isBlank() && rawContact.isNotBlank()) {
+            if (rawContact.matches(Regex("^\\+?[\\d\\s\\-()]+$"))) {
+                phoneNumber = rawContact
+            } else {
+                val resolution = contactsResolver.resolveContact(rawContact)
+                if (resolution is ContactResolutionResult.SingleMatch) {
+                    phoneNumber = resolution.contact.phone ?: ""
+                } else if (resolution is ContactResolutionResult.MultipleMatches) {
+                    val candidates = resolution.candidates.joinToString(", ") { "${it.name} (${it.phone ?: "no phone"})" }
+                    throw IllegalArgumentException("Multiple contacts found for '$rawContact': $candidates. Please specify.")
+                } else {
+                    Log.w(TAG, "[WHATSAPP_DEBUG] Contact '$rawContact' not found in address book, launching WhatsApp.")
+                }
+            }
+        }
+
+        val result = messageManager.sendWhatsAppMessage(phoneNumber, messageText)
+        return result.getOrThrow()
+    }
+
+    // ==========================================
+    // 10. SEND SMS / TEXT MESSAGE
+    // ==========================================
+
+    private suspend fun executeSendSms(proposal: ActionProposal): String {
+        val payload = proposal.payload
+        val rawContact = (payload["contact"] as? String ?: payload["query"] as? String ?: "").trim()
+        var phoneNumber = (payload["phone_number"] as? String ?: payload["phoneNumber"] as? String ?: "").trim()
+        val messageText = (payload["message"] as? String ?: payload["text"] as? String ?: "").trim()
+
+        if (phoneNumber.isBlank() && rawContact.isNotBlank()) {
+            if (rawContact.matches(Regex("^\\+?[\\d\\s\\-()]+$"))) {
+                phoneNumber = rawContact
+            } else {
+                val resolution = contactsResolver.resolveContact(rawContact)
+                if (resolution is ContactResolutionResult.SingleMatch) {
+                    phoneNumber = resolution.contact.phone ?: ""
+                } else if (resolution is ContactResolutionResult.MultipleMatches) {
+                    val candidates = resolution.candidates.joinToString(", ") { "${it.name} (${it.phone ?: "no phone"})" }
+                    throw IllegalArgumentException("Multiple contacts found for '$rawContact': $candidates. Please specify.")
+                } else {
+                    Log.w(TAG, "[SMS_DEBUG] Contact '$rawContact' not found in address book.")
+                }
+            }
+        }
+
+        val result = messageManager.sendSmsMessage(phoneNumber, messageText)
+        return result.getOrThrow()
     }
 }

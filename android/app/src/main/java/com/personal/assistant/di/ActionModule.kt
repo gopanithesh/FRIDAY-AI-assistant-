@@ -10,6 +10,8 @@ import com.personal.assistant.action.call.PhoneCallManager
 import com.personal.assistant.action.call.PhoneCallManagerImpl
 import com.personal.assistant.action.contacts.ContactsResolver
 import com.personal.assistant.action.contacts.ContactsResolverImpl
+import com.personal.assistant.action.message.MessageManager
+import com.personal.assistant.action.message.MessageManagerImpl
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -49,4 +51,10 @@ abstract class ActionModule {
     abstract fun bindPhoneCallManager(
         impl: PhoneCallManagerImpl
     ): PhoneCallManager
+
+    @Binds
+    @Singleton
+    abstract fun bindMessageManager(
+        impl: MessageManagerImpl
+    ): MessageManager
 }

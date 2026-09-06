@@ -14,5 +14,7 @@
         <domain includeSubdomains="true">127.0.0.1</domain>
         <domain includeSubdomains="true">172.19.6.106</domain>
         <domain includeSubdomains="true">172.19.7.54</domain>
+        <domain includeSubdomains="true">172.19.3.111</domain>
+        <domain includeSubdomains="true">192.168.137.135</domain>
     </domain-config>
 </network-security-config>

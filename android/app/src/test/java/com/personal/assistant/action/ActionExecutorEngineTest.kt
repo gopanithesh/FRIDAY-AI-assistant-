@@ -168,6 +168,19 @@ class ActionExecutorEngineTest {
         }
     }
 
+    private val sentWhatsApp = mutableListOf<Pair<String, String>>()
+    private val sentSms = mutableListOf<Pair<String, String>>()
+    private val fakeMessageManager = object : com.personal.assistant.action.message.MessageManager {
+        override fun sendWhatsAppMessage(phoneNumber: String, messageText: String): Result<String> {
+            sentWhatsApp.add(Pair(phoneNumber, messageText))
+            return Result.success("Opened WhatsApp to send message to $phoneNumber: \"$messageText\"")
+        }
+        override fun sendSmsMessage(phoneNumber: String, messageText: String): Result<String> {
+            sentSms.add(Pair(phoneNumber, messageText))
+            return Result.success("Opened SMS composer for $phoneNumber: \"$messageText\"")
+        }
+    }
+
     private lateinit var executorEngine: ActionExecutorEngine
 
     @Before
@@ -179,6 +192,8 @@ class ActionExecutorEngineTest {
         launchedApps.clear()
         placedCalls.clear()
         savedMemories.clear()
+        sentWhatsApp.clear()
+        sentSms.clear()
 
         executorEngine = ActionExecutorEngine(
             taskRepository = fakeTaskRepository,
@@ -188,8 +203,50 @@ class ActionExecutorEngineTest {
             contactsResolver = fakeContactsResolver,
             appLauncherManager = fakeAppLauncher,
             phoneCallManager = fakePhoneCallManager,
-            memoryRepository = fakeMemoryRepository
+            memoryRepository = fakeMemoryRepository,
+            messageManager = fakeMessageManager
         )
+    }
+
+    // 0.1 WHATSAPP & SMS TESTS
+    @Test
+    fun testSendWhatsAppSuccess() = runBlocking {
+        val proposal = ActionProposal(
+            actionId = "act_wa_001",
+            actionType = "send_whatsapp",
+            title = "WhatsApp Alex",
+            summary = "Send WhatsApp message to Alex",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Alex", "phone_number" to "+1234567890", "message" to "See you at 5"),
+            accountOrTarget = "WhatsApp Messenger",
+            sideEffects = listOf("Launch WhatsApp")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_wa_001")
+        assertTrue(result.isSuccess)
+        assertEquals(1, sentWhatsApp.size)
+        assertEquals("+1234567890", sentWhatsApp[0].first)
+        assertEquals("See you at 5", sentWhatsApp[0].second)
+    }
+
+    @Test
+    fun testSendSmsSuccess() = runBlocking {
+        val proposal = ActionProposal(
+            actionId = "act_sms_001",
+            actionType = "send_sms",
+            title = "Text Mom",
+            summary = "Send SMS to Mom",
+            requiresConfirmation = true,
+            payload = mapOf("contact" to "Mom", "phone_number" to "+9876543210", "message" to "Arrived safely"),
+            accountOrTarget = "SMS Telephony",
+            sideEffects = listOf("Launch SMS")
+        )
+
+        val result = executorEngine.executeAction(proposal, "idemp_sms_001")
+        assertTrue(result.isSuccess)
+        assertEquals(1, sentSms.size)
+        assertEquals("+9876543210", sentSms[0].first)
+        assertEquals("Arrived safely", sentSms[0].second)
     }
 
     // 0. MEMORY TESTS
